@@ -29,7 +29,8 @@ services:
       # Behind a reverse proxy, trust its X-Forwarded-For so rate limits see real client IPs.
       # Only do this when clients can't reach Via directly (no `ports` above), or anyone
       # could fake the header and dodge the login rate limit. Use the proxy's address, or
-      # "*" when the proxy is the only thing that can reach Via:
+      # "*" when the proxy is the only thing that can reach Via and it replaces the header
+      # instead of adding to it (Caddy does; for nginx see docs/self-hosting.md):
       # VIA_FORWARDED_ALLOW_IPS: "*"
       # First start only: create this admin if the server has no users yet.
       # VIA_ADMIN_USERNAME: admin

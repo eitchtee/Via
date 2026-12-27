@@ -83,6 +83,45 @@ async def test_rotate_master_key(settings: Settings) -> None:
                 DataKey.unwrap(MasterKey.from_b64(old_key), push.wrapped_key, push.id)
 
 
+async def test_cli_password_reset_can_revoke_devices(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with running(settings) as api:
+        session = await api.user()
+        phone = await api.device(session, "phone")
+        laptop = await api.device(session, "laptop")
+        push = await api.send(phone.headers, kind="note", body="x")
+    monkeypatch.setattr("via.cli._read_password", lambda args: "brand new pw")
+    for flags, status in [([], 200), (["--revoke-devices"], 401)]:
+        await asyncio.to_thread(cli, ["reset-password", "alice", *flags])
+        async with running(settings) as api:
+            expect(await api.client.get("/v1/devices", headers=laptop.headers), status)
+            async with api.ctx.sessionmaker() as db:
+                stored = await db.get_one(Push, push["id"])
+                assert (stored.purged_at is None) == (status == 200)
+
+
+async def test_refuses_to_start_with_another_key(settings: Settings) -> None:
+    async with running(settings) as api:
+        session = await api.user()
+        phone = await api.device(session, "phone")
+        laptop = await api.device(session, "laptop")
+        push = await api.send(phone.headers, kind="note", body="x")
+    key_file = settings.data_dir / "master.key"
+    key = key_file.read_text()
+    key_file.unlink()
+    with pytest.raises(RuntimeError, match="doesn't match"):
+        async with running(settings):
+            pass
+    key_file.write_text(key)
+    async with running(settings) as api:
+        await api.ack(laptop, push["id"])
+    # Nothing left to read: a new key is fine.
+    key_file.unlink()
+    async with running(settings):
+        pass
+
+
 async def test_rotation_is_refused_while_the_server_runs(settings: Settings) -> None:
     async with running(settings):
         key = (settings.data_dir / "master.key").read_text()

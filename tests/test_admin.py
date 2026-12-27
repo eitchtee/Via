@@ -105,6 +105,20 @@ async def test_reset_password(api: Api, client: AsyncClient) -> None:
     expect(r, 401)
 
 
+async def test_reset_password_can_revoke_devices(api: Api, client: AsyncClient) -> None:
+    root = await api.user("root", admin=True)
+    bob = await api.user("bob")
+    phone = await api.device(bob)
+    r = await client.post("/v1/app-tokens", json={"name": "script"}, headers=auth(bob))
+    app_token = auth(expect(r, 201)["token"])
+    url = f"/v1/admin/users/{await _user_id(client, root, 'bob')}/password"
+    for revoke, status in [(False, 200), (True, 401)]:
+        body = {"password": "brand new pw", "revoke_devices": revoke}
+        expect(await client.post(url, json=body, headers=auth(root)), 204)
+        expect(await client.get("/v1/devices", headers=phone.headers), status)
+        expect(await client.get("/v1/devices", headers=app_token), status)
+
+
 async def test_delete_user(api: Api, client: AsyncClient) -> None:
     root = await api.user("root", admin=True)
     alice = await api.user("alice")

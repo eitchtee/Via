@@ -11,9 +11,10 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import batched
 from typing import Any, Literal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -32,7 +33,7 @@ from via.db.models import (
     Push,
     User,
 )
-from via.deps import Principal
+from via.deps import Principal, ensure_still_valid
 from via.errors import APIError, not_found
 from via.ids import new_id
 from via.schemas import (
@@ -48,6 +49,8 @@ from via.services import contacts
 from via.services.common import commit, delete_blob_after_commit
 
 TextKind = Literal["link", "note"]
+
+ID_BATCH = 500  # SQLite limits the number of variables in one statement
 
 # --- sending ------------------------------------------------------------------------------
 
@@ -124,12 +127,14 @@ def check_push_rate(ctx: Context, principal: Principal) -> None:
     ctx.push_limiter.check(f"user:{principal.user.id}")
 
 
+# What a push takes up: its file, or the text of a link or note (null once deleted).
+STORED_SIZE = case(
+    (Push.file_stored.is_(True), Push.file_size), (Push.kind != "file", func.length(Push.meta))
+)
+
+
 async def stored_bytes(db: AsyncSession, user_id: str) -> int:
-    total = await db.scalar(
-        select(func.coalesce(func.sum(Push.file_size), 0)).where(
-            Push.user_id == user_id, Push.file_stored.is_(True)
-        )
-    )
+    total = await db.scalar(select(func.sum(STORED_SIZE)).where(Push.user_id == user_id))
     return int(total or 0)
 
 
@@ -240,17 +245,30 @@ async def send_file(
         allowance.check(declared_size)  # fail before receiving anything
     new = NewPush.create()
     size, sha256 = await receive_file(ctx, new, stream, allowance)
-    return await create_push(
-        ctx,
-        db,
-        principal,
-        new=new,
-        kind="file",
-        targets=targets,
-        meta={"title": title, "body": body, "filename": filename, "mime": mime, "sha256": sha256},
-        ttl=ttl_seconds,
-        file_size=size,
-    )
+    try:
+        # The upload may have taken long: the sender or a target can be gone by now.
+        await ensure_still_valid(db, principal)
+        targets = await resolve_targets(db, principal, to)
+        return await create_push(
+            ctx,
+            db,
+            principal,
+            new=new,
+            kind="file",
+            targets=targets,
+            meta={
+                "title": title,
+                "body": body,
+                "filename": filename,
+                "mime": mime,
+                "sha256": sha256,
+            },
+            ttl=ttl_seconds,
+            file_size=size,
+        )
+    except APIError:
+        ctx.blobs.delete(new.id)
+        raise
 
 
 async def create_push(
@@ -282,6 +300,10 @@ async def create_push(
     )
     db.add(push)
     await db.flush()
+    # Checked while the insert holds the write lock, so parallel sends can't exceed it together.
+    if file_size != 0 and await stored_bytes(db, principal.user.id) > ctx.settings.user_quota:
+        await db.rollback()
+        raise APIError(413, "quota_exceeded", "Not enough storage quota left")
     deliveries = [Delivery(push_id=new.id, device_id=d.id, state=PENDING) for d in targets]
     db.add_all(deliveries)
     try:
@@ -421,18 +443,20 @@ async def maybe_purge(
     if not push_ids:
         return
     await db.flush()
-    ids = list(set(push_ids))
-    still_open = set(
-        await db.scalars(
-            select(Delivery.push_id).where(
-                Delivery.push_id.in_(ids), Delivery.state.in_(OPEN_STATES)
+    for ids in batched(set(push_ids), ID_BATCH):
+        still_open = set(
+            await db.scalars(
+                select(Delivery.push_id).where(
+                    Delivery.push_id.in_(ids), Delivery.state.in_(OPEN_STATES)
+                )
             )
         )
-    )
-    candidates = await db.scalars(select(Push).where(Push.id.in_(ids), Push.purged_at.is_(None)))
-    for push in candidates:
-        if push.id not in still_open:
-            purge(ctx, db, push, now)
+        candidates = await db.scalars(
+            select(Push).where(Push.id.in_(ids), Push.purged_at.is_(None))
+        )
+        for push in candidates:
+            if push.id not in still_open:
+                purge(ctx, db, push, now)
 
 
 def purge(

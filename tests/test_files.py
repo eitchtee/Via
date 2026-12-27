@@ -1,9 +1,11 @@
+import asyncio
 import base64
 import hashlib
 import os
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
 
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 
 from via import timeutil
 from via.config import Settings
@@ -112,6 +114,52 @@ async def test_size_limit_and_quota(api: Api, client: AsyncClient, settings: Set
     await _upload(client, phone, data=b"x" * 500)
     # Nothing half-written is left behind.
     assert not [p for _, p, partial, _ in api.ctx.blobs.scan() if partial]
+
+
+async def _slow_upload(
+    client: AsyncClient, sender: Device, halfway: Callable[[], Awaitable[None]], to: str = "all"
+) -> Response:
+    async def body() -> AsyncIterator[bytes]:
+        yield b"x" * 600
+        await halfway()
+        yield b"x" * 400
+
+    return await client.post(
+        "/v1/pushes/file",
+        params={"filename": "a", "to": to},
+        content=body(),
+        headers=sender.headers,
+    )
+
+
+async def test_parallel_uploads_share_the_quota(
+    api: Api, client: AsyncClient, settings: Settings
+) -> None:
+    _, phone, _ = await _setup(api)
+    settings.user_quota = 2500
+    started = asyncio.Barrier(4)
+
+    async def wait_for_all() -> None:
+        await started.wait()
+
+    results = await asyncio.gather(*(_slow_upload(client, phone, wait_for_all) for _ in range(4)))
+    assert sorted(r.status_code for r in results) == [201, 201, 413, 413]
+    assert len(list(api.ctx.blobs.scan())) == 2
+
+
+async def test_revoked_during_upload(api: Api, client: AsyncClient) -> None:
+    session, phone, laptop = await _setup(api)
+    tablet = await api.device(session, "tablet")
+
+    async def revoke(device: Device) -> None:
+        expect(await client.delete(f"/v1/devices/{device.id}", headers=auth(session)), 204)
+
+    r = await _slow_upload(client, phone, lambda: revoke(laptop), to=laptop.id)
+    assert expect(r, 422)["error"]["code"] == "unknown_device"
+    r = await _slow_upload(client, phone, lambda: revoke(phone))
+    assert expect(r, 401)["error"]["code"] == "invalid_token"
+    assert await api.inbox(tablet) == []
+    assert not list(api.ctx.blobs.scan())
 
 
 async def test_orphaned_blobs_are_cleaned(api: Api, client: AsyncClient) -> None:

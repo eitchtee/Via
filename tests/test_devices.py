@@ -1,3 +1,4 @@
+import pytest
 from httpx import AsyncClient
 
 from .conftest import Api, auth, expect
@@ -79,6 +80,18 @@ async def test_push_registration(api: Api, client: AsyncClient) -> None:
     # Sessions can't set a device's push registration.
     r = await client.put(url, json={"provider": "none"}, headers=auth(session))
     expect(r, 403)
+
+
+async def test_device_limit(api: Api, client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("via.services.devices.MAX_DEVICES", 2)
+    session = await api.user()
+    phone = await api.device(session)
+    await api.device(session, "laptop")
+    body = {"name": "tablet", "type": "android"}
+    r = await client.post("/v1/devices", json=body, headers=auth(session))
+    assert expect(r, 409)["error"]["code"] == "too_many_devices"
+    expect(await client.delete(f"/v1/devices/{phone.id}", headers=auth(session)), 204)
+    await api.device(session, "tablet")
 
 
 async def test_device_updates_itself(api: Api, client: AsyncClient) -> None:

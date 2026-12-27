@@ -64,8 +64,9 @@ Via speaks plain HTTP; terminate TLS in front of it. Two things matter:
 1. **Don't buffer responses.** `/v1/inbox/events` is a long-lived server-sent event stream.
 2. **Pass the client IP** and set `VIA_FORWARDED_ALLOW_IPS` to the proxy's address. Rate
    limits for login are per IP. Use `*` only when the proxy is the *only* thing that can
-   reach Via (with Docker: don't publish Via's port). Otherwise anyone can send a fake
-   `X-Forwarded-For` header and dodge the rate limit.
+   reach Via (with Docker: don't publish Via's port) **and** it replaces the
+   `X-Forwarded-For` header it receives instead of adding to it. Otherwise anyone can send a
+   fake one and dodge the rate limit.
 
 **Caddy** (see `Caddyfile`):
 
@@ -84,7 +85,7 @@ location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For $remote_addr;  # replace what the client sent
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_buffering off;             # server-sent events
     proxy_read_timeout 1h;
@@ -110,7 +111,9 @@ Via and the relay together: the relay stays private on the compose network, and 
 authenticates to it with an instance key.
 
 Without a relay, Android clients can use UnifiedPush (e.g. with ntfy as a distributor) or
-periodic sync.
+periodic sync. Via refuses UnifiedPush endpoints on private networks, since any user could use
+one to reach your internal services. If your ntfy server is on your LAN or in the same Docker
+network, set `VIA_UNIFIEDPUSH_ALLOW_PRIVATE=true`.
 
 ## 5. Accounts and signup
 
@@ -122,7 +125,9 @@ periodic sync.
 - `open`: anyone who can reach the server.
 
 Admins can also disable accounts (data kept, access blocked), reset passwords and delete
-accounts from the web UI. From the command line: `via reset-password <user>`.
+accounts from the web UI. From the command line: `via reset-password <user>`. A reset
+signs out the user's sessions; devices and app tokens keep working unless you choose to remove
+them too (`--revoke-devices` on the command line).
 
 Users on the same server can become contacts and send each other items. Items shared with
 someone are stored against the **sender's** quota.
@@ -165,7 +170,7 @@ by `.github/workflows/docker.yml`:
 | `nightly` | The newest commit on `main`; may be unstable |
 
 `latest` follows new releases on `docker compose pull`. To upgrade only when you choose, pin a
-release instead: `image: ghcr.io/eitchtee/via:v0.1.0`.
+release instead: `image: ghcr.io/eitchtee/via:v0.2.0`.
 
 Maintainers can also run the workflow by hand (Actions → Docker image → Run workflow) with a
 branch or release tag, and optionally a custom image tag. `latest` only moves when the build
@@ -192,6 +197,14 @@ environment variables.
 - **Live updates arrive late or in bursts:** the reverse proxy is buffering. See section 3.
 - **Everyone gets rate-limited at once:** Via sees the proxy's IP. Set
   `VIA_FORWARDED_ALLOW_IPS` and make the proxy send `X-Forwarded-For`.
-- **`DecryptionError` / 500s after a restore:** the master key doesn't match the data.
+- **"the master key doesn't match the stored items":** Via won't start with a key that can't
+  read what is stored. Restore the right key. If it is lost, those items can't be recovered;
+  delete everything waiting for delivery and start again (accounts, devices and contacts stay):
+
+  ```sh
+  docker compose run --rm --entrypoint python via -c "import sqlite3; d=sqlite3.connect('/data/via.db'); d.execute('PRAGMA foreign_keys=ON'); d.execute('DELETE FROM pushes'); d.commit()"
+  ```
+
+  Android devices must then open the app once to register for push again.
 - **Disk usage:** `GET /v1/admin/stats` (or the Admin page) shows stored bytes; lower
   `VIA_DEFAULT_TTL` or `VIA_USER_QUOTA` if needed.

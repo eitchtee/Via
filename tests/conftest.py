@@ -24,6 +24,7 @@ def settings(tmp_path: Path) -> Settings:
         data_dir=tmp_path,
         master_key=generate_key(),
         janitor_interval=0,
+        unifiedpush_allow_private=True,  # tests use names that don't resolve
         login_rate_per_minute=0,
         push_rate_per_minute=0,
     )

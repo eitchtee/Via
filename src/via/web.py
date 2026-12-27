@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from via.config import Settings
+from via.errors import error_response
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
@@ -46,6 +49,39 @@ class SecurityHeaders:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+class BodyLimit:
+    """Caps request bodies, which are otherwise read into memory before any check runs.
+
+    Not for the routes that stream their body: they enforce their own limits."""
+
+    def __init__(self, app: ASGIApp, settings: Settings) -> None:
+        self.app = app
+        self.settings = settings
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"].startswith(("/v1/pushes/file", "/v1/send")):
+            await self.app(scope, receive, send)
+            return
+        # JSON may escape a character as up to 12 bytes; the rest is room for other fields.
+        limit = self.settings.max_text_length * 12 + 256 * 1024
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        if declared.isdigit() and int(declared[:20]) > limit:
+            response = error_response(413, "payload_too_large", "Request body too large")
+            await response(scope, receive, send)
+            return
+        received = 0
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > limit:
+                raise HTTPException(413, "Request body too large")
+            return message
+
+        await self.app(scope, limited_receive, send)
 
 
 def mount_web_ui(app: FastAPI) -> None:

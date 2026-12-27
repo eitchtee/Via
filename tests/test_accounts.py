@@ -1,3 +1,6 @@
+import asyncio
+from collections.abc import AsyncIterator
+
 from httpx import AsyncClient
 
 from via.config import Settings
@@ -85,6 +88,34 @@ async def test_signup_invite_mode(api: Api, client: AsyncClient) -> None:
     )
     assert expect(r, 403)["error"]["code"] == "invalid_invite"
     assert expect(await client.get("/v1/admin/invites", headers=auth(admin)), 200) == []
+
+
+async def test_an_invite_makes_one_account(api: Api, client: AsyncClient) -> None:
+    admin = await api.user("root", admin=True)
+    invite = expect(await client.post("/v1/admin/invites", json={}, headers=auth(admin)), 201)
+    results = await asyncio.gather(
+        *(
+            client.post(
+                "/v1/auth/register",
+                json={"username": f"user{i}", "password": "a password", "invite": invite["code"]},
+            )
+            for i in range(4)
+        )
+    )
+    assert sorted(r.status_code for r in results) == [201, 403, 403, 403]
+    users = expect(await client.get("/v1/admin/users", headers=auth(admin)), 200)
+    assert len(users) == 2
+
+
+async def test_request_bodies_are_limited(client: AsyncClient) -> None:
+    async def chunks() -> AsyncIterator[bytes]:
+        for _ in range(8):
+            yield b" " * 1_000_000
+
+    json_type = {"Content-Type": "application/json"}
+    for content in (b" " * 8_000_000, chunks()):
+        r = await client.post("/v1/auth/login", content=content, headers=json_type)
+        assert expect(r, 413)["error"]["code"] == "payload_too_large"
 
 
 async def test_signup_open_and_closed(api: Api, client: AsyncClient, settings: Settings) -> None:

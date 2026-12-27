@@ -294,6 +294,7 @@ class AdminUserUpdateIn(Model):
 
 class AdminPasswordIn(Model):
     password: str = Field(min_length=8, max_length=1024)
+    revoke_devices: bool = Field(False, description="Also revoke every device and app token")
 
 
 class AdminUserOut(UserOut):

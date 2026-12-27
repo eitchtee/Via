@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from via import security, timeutil
@@ -16,15 +16,26 @@ from via.db.models import (
     Device,
     User,
 )
-from via.errors import not_found
+from via.errors import APIError, not_found
 from via.notify.dispatcher import push_target_aad
 from via.services import pushes
 from via.services.common import commit
+
+MAX_DEVICES = 50  # per account: sending to all of them costs a request each
 
 
 async def register_device(
     db: AsyncSession, user: User, name: str, type_: str, accepts_shares: bool | None = None
 ) -> tuple[str, Device]:
+    count = await db.scalar(
+        select(func.count())
+        .select_from(Device)
+        .where(Device.user_id == user.id, Device.revoked_at.is_(None))
+    )
+    if (count or 0) >= MAX_DEVICES:
+        raise APIError(
+            409, "too_many_devices", f"An account can have {MAX_DEVICES} devices; remove one first"
+        )
     token = security.new_token(security.DEVICE)
     device = Device(
         user_id=user.id,

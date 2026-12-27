@@ -387,7 +387,7 @@ function viewLogin() {
             ),
           );
 
-    box.replaceChildren(brand(), card(h("h1", {}, register ? "Create an account" : "Sign in"), form), toggle);
+    box.replaceChildren(brand(), card(h("h1", {}, register ? "Create an account" : "Sign in"), form), toggle ?? "");
     username.focus();
   };
 
@@ -777,7 +777,7 @@ async function viewContacts(main) {
     const row = (c, meta, ...actions) =>
       h("div", { class: "row" }, h("div", { class: "row-main" }, h("div", { class: "row-title" }, `@${c.username}`), h("span", { class: "muted small" }, meta)), h("div", { class: "row-actions" }, actions));
 
-    lists.replaceChildren(
+    const cards = [
       incoming.length
         ? card(
             h("h2", {}, "Requests"),
@@ -806,7 +806,8 @@ async function viewContacts(main) {
             h("div", { class: "list" }, outgoing.map((c) => row(c, ["Sent ", time(c.created_at)], remove(c, "Cancel")))),
           )
         : null,
-    );
+    ];
+    lists.replaceChildren(...cards.filter(Boolean)); // it would show null as text
   };
 
   const username = h("input", { required: true, maxlength: 64, placeholder: "username" });
@@ -994,7 +995,8 @@ async function viewAdmin(main) {
                       action("Reset password", "", async () => {
                         const password = prompt(`New password for ${u.username} (at least 8 characters):`);
                         if (!password) return false;
-                        await api("POST", `/v1/admin/users/${u.id}/password`, { password });
+                        const revokeDevices = confirm(`Also remove all devices and app tokens of ${u.username}? They keep working otherwise.\n\nOK: remove them. Cancel: only change the password.`);
+                        await api("POST", `/v1/admin/users/${u.id}/password`, { password, revoke_devices: revokeDevices });
                         toast(`Password of ${u.username} changed`);
                       }),
                       action("Delete", "danger", async () => {

@@ -96,6 +96,6 @@ def test_parsers() -> None:
     assert parse_duration("7d") == 7 * 86400
     assert parse_duration("1h30m") == 5400
     assert parse_duration("90") == 90
-    for bad in ("7x", "d", "1h foo"):
+    for bad in ("7x", "d", "1h foo", "1" * 100_000 + "x"):
         with pytest.raises(ValueError):
             parse_duration(bad)

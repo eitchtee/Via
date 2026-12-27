@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
@@ -95,6 +96,44 @@ async def test_text_length_limit(api: Api, settings: Settings) -> None:
     phone = await api.device(session)
     r = await api.send(phone.headers, 413, kind="note", body="x" * 11, to=[phone.id])
     assert r["error"]["code"] == "text_too_long"
+
+
+async def test_expiry_of_more_items_than_fit_one_batch(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("via.services.pushes.ID_BATCH", 2)
+    session = await api.user()
+    phone = await api.device(session, "phone")
+    laptop = await api.device(session, "laptop")
+    ids = [(await api.send(phone.headers, kind="note", body="x", ttl=60))["id"] for _ in range(5)]
+    await janitor.run_once(api.ctx, timeutil.utcnow() + timedelta(seconds=61))
+    for push_id in ids:
+        row = await _push_row(api, push_id)
+        assert row is not None and row.purged_at is not None and row.meta is None
+    assert await api.inbox(laptop) == []
+
+
+async def test_longest_text_fits_the_body_limit(api: Api) -> None:
+    session = await api.user()
+    phone = await api.device(session, "phone")
+    laptop = await api.device(session, "laptop")
+    text = "\U0001f600" * (256 * 1024)  # escaped by the client as 12 bytes each
+    await api.send(phone.headers, kind="note", body=text)
+    assert (await api.inbox(laptop))[0]["body"] == text
+
+
+async def test_text_counts_towards_the_quota(
+    api: Api, client: AsyncClient, settings: Settings
+) -> None:
+    session = await api.user()
+    phone = await api.device(session, "phone")
+    laptop = await api.device(session, "laptop")
+    settings.user_quota = 3000
+    push = await api.send(phone.headers, kind="note", body="x" * 2000)
+    r = await api.send(phone.headers, 413, kind="note", body="x" * 2000)
+    assert r["error"]["code"] == "quota_exceeded"
+    await api.ack(laptop, push["id"])
+    await api.send(phone.headers, kind="note", body="x" * 2000)
 
 
 async def test_who_can_read_what(api: Api, client: AsyncClient) -> None:

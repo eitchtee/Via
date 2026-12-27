@@ -5,7 +5,7 @@ import logging
 import re
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from via import security, timeutil
@@ -84,10 +84,26 @@ async def create_invite(
     return code, invite
 
 
+def _invalid_invite() -> APIError:
+    return APIError(403, "invalid_invite", "Invalid or expired invite code")
+
+
+async def use_invite(db: AsyncSession, invite: Invite, user: User) -> None:
+    """Mark an invite used, unless another registration got there first."""
+    used = await db.scalar(
+        update(Invite)
+        .where(Invite.id == invite.id, Invite.used_at.is_(None))
+        .values(used_by=user.id, used_at=timeutil.utcnow())
+        .returning(Invite.id)
+    )
+    if used is None:
+        raise _invalid_invite()
+
+
 async def find_valid_invite(db: AsyncSession, code: str) -> Invite:
     invite = await db.scalar(select(Invite).where(Invite.code_hash == security.hash_token(code)))
     if invite is None or invite.used_at is not None or invite.expires_at <= timeutil.utcnow():
-        raise APIError(403, "invalid_invite", "Invalid or expired invite code")
+        raise _invalid_invite()
     return invite
 
 

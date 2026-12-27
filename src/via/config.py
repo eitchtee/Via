@@ -24,6 +24,7 @@ _SIZE_UNITS = {
     "gib": 1024**3,
 }
 _DURATION_RE = re.compile(r"(\d+)\s*([smhdw])")
+_MAX_DURATION_LENGTH = 32  # the pattern takes quadratic time on long digit strings
 _DURATION_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 
 
@@ -42,6 +43,8 @@ def parse_duration(value: object) -> int:
     if isinstance(value, int):
         return value
     text = str(value).strip().lower()
+    if len(text) > _MAX_DURATION_LENGTH:
+        raise ValueError("duration is too long (examples: 3600, 30m, 7d, 1h30m)")
     if text.isdigit():
         return int(text)
     parts = _DURATION_RE.findall(text)
@@ -85,6 +88,7 @@ class Settings(BaseSettings):
     user_quota: Size = 1024**3
     max_text_length: int = 256 * 1024
 
+    unifiedpush_allow_private: bool = False
     push_relay_url: str = ""
     push_relay_key: str | None = None
 

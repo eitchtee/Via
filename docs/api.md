@@ -79,7 +79,8 @@ Pick what suits the platform. All of these only tell you to fetch; none carries 
   30 s. Loop.
 - **UnifiedPush** (Android without Google services): register with a distributor, then
   `PUT /v1/devices/me/push` `{"provider": "unifiedpush", "endpoint": "<url>"}`. Via POSTs
-  `{"t": "wake", "id": "<push id>"}` to the endpoint.
+  `{"t": "wake", "id": "<push id>"}` to the endpoint. Endpoints on private networks only work
+  if the server allows them (`VIA_UNIFIEDPUSH_ALLOW_PRIVATE`).
 - **FCM** (official Android app): `PUT /v1/devices/me/push`
   `{"provider": "fcm_relay", "token": "<fcm token>"}`. The server asks the [Via FCM relay](https://github.com/eitchtee/ViaFCMRelay) to
   send a data-only message `{"t": "wake", "id": "<push id>"}`. Check `features.fcm_relay`
@@ -105,8 +106,9 @@ POST /v1/pushes/file?filename=report.pdf&to=all&title=…     (body = raw file b
   Targets are fixed at send time. Errors: `unknown_device`, `unknown_contact`,
   `contact_unreachable` (the contact has no device accepting shares), `no_targets` (422).
 - `ttl` (optional): seconds or `"1h"`, `"2d"`. Capped at the server's `max_ttl`.
-- File uploads stream the raw body; `Content-Type` is stored as the MIME type. Errors:
-  `file_too_large`, `quota_exceeded` (413).
+- File uploads stream the raw body; `Content-Type` is stored as the MIME type.
+- Errors: `file_too_large`, `text_too_long`, `quota_exceeded` (413). Stored files and text both
+  count towards the quota.
 - The response is the push's status (below).
 
 Shortcut for scripts (`/v1/send`, POST or PUT, any token):
@@ -174,14 +176,14 @@ A contact: `{"id", "username", "status": "pending" | "accepted",
 "direction": "incoming" | "outgoing", "created_at", "accepted_at"}`. Managing contacts needs a
 session token; any token can list them, to offer contacts as targets.
 
-The sender's storage quota pays for shared files.
+The sender's storage quota pays for shared items.
 
 ## Account and device management (session token)
 
 ```
 GET    /v1/account
 PATCH  /v1/account/password      {"current_password", "new_password"}  (signs out other sessions)
-POST   /v1/devices               {"name", "type", "accepts_shares"?}   → device token, shown once
+POST   /v1/devices               {"name", "type", "accepts_shares"?}   → device token, shown once; at most 50 devices (`too_many_devices`)
 GET    /v1/devices               (any token)
 PATCH  /v1/devices/{id}          {"name"?, "accepts_shares"?}
 DELETE /v1/devices/{id}          revoke: token stops working, pending items are dropped
@@ -200,7 +202,7 @@ GET    /v1/admin/stats                  users, devices, stored items and bytes, 
 GET    /v1/admin/users                  every account with devices, stored bytes, last seen
 POST   /v1/admin/users                  {"username", "password", "is_admin"?}
 PATCH  /v1/admin/users/{id}             {"is_admin"?, "disabled"?}
-POST   /v1/admin/users/{id}/password    {"password"}  (signs the user out everywhere)
+POST   /v1/admin/users/{id}/password    {"password", "revoke_devices"?}  (signs out all sessions; devices and app tokens only if asked)
 DELETE /v1/admin/users/{id}             deletes devices, contacts, pushes and files
 POST   /v1/admin/invites                {"expires_in"?}  → single-use code, shown once
 GET    /v1/admin/invites, DELETE /v1/admin/invites/{id}

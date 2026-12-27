@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from via import __version__
 from via.config import Settings, parse_duration
@@ -21,12 +21,24 @@ from via.db.engine import make_engine, make_sessionmaker, upgrade
 from via.db.models import AuthSession, User
 from via.errors import APIError
 from via.lock import DataDirLock, DataDirLocked
-from via.services import accounts, keys
+from via.services import accounts, admin, keys
+
+
+def _redact_access_log(record: logging.LogRecord) -> bool:
+    """Drop what may hold content from uvicorn's access log: queries and file names."""
+    if isinstance(record.args, tuple) and len(record.args) == 5:
+        client, method, target, version, status = record.args
+        path = str(target).partition("?")[0]
+        if path.startswith("/v1/send/"):
+            path = "/v1/send/..."
+        record.args = (client, method, path, version, status)
+    return True
 
 
 def _serve(settings: Settings, args: argparse.Namespace) -> None:
     import uvicorn
 
+    logging.getLogger("uvicorn.access").addFilter(_redact_access_log)
     uvicorn.run(
         "via.main:create_app",
         factory=True,
@@ -84,7 +96,18 @@ def _reset_password(settings: Settings, args: argparse.Namespace) -> None:
         user.password_hash = await accounts.hash_password(password)
         for session in await db.scalars(select(AuthSession).where(AuthSession.user_id == user.id)):
             await db.delete(session)
-        print(f"Password of {name!r} changed; all its sessions were signed out")
+        revoked = ""
+        if args.revoke_devices:
+            from via.main import make_context
+
+            master = MasterKey.load(
+                settings.master_key, settings.master_key_file, settings.data_dir
+            )
+            ctx = make_context(settings, master, async_sessionmaker(db.bind))
+            await admin.revoke_devices(ctx, db, user)
+            await ctx.dispatcher.aclose()
+            revoked = "; all its devices and app tokens were removed"
+        print(f"Password of {name!r} changed; all its sessions were signed out{revoked}")
 
     _with_db(settings, fn)
 
@@ -175,6 +198,11 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("reset-password", help="set a user's password")
     p.add_argument("username")
     p.add_argument("--password-stdin", action="store_true", help="read the password from stdin")
+    p.add_argument(
+        "--revoke-devices",
+        action="store_true",
+        help="also remove their devices and app tokens",
+    )
     p.set_defaults(func=_reset_password)
 
     p = sub.add_parser("create-invite", help="print a single-use invite code")
@@ -195,6 +223,7 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs URLs, which can be secret
     try:
         args.func(Settings(), args)
     except APIError as e:

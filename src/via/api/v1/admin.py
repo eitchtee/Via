@@ -97,14 +97,17 @@ async def update_user(
 
 @router.post("/users/{user_id}/password", status_code=204)
 async def reset_password(
-    user_id: str, body: AdminPasswordIn, principal: AdminAuth, db: DB
+    user_id: str, body: AdminPasswordIn, principal: AdminAuth, ctx: Ctx, db: DB
 ) -> Response:
-    """Set a new password. All of the user's sessions are signed out."""
+    """Set a new password. All of the user's sessions are signed out. Devices and app tokens
+    keep working unless `revoke_devices` is set."""
     user = await admin.get_user(db, user_id)
     accounts.check_password_strength(body.password)
     user.password_hash = await accounts.hash_password(body.password)
     await admin.revoke_sessions(db, user)
     await db.commit()
+    if body.revoke_devices:
+        await admin.revoke_devices(ctx, db, user)
     return Response(status_code=204)
 
 

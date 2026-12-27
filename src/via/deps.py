@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from ipaddress import IPv6Address, ip_address
 from typing import Annotated, Literal
 
 from fastapi import Depends, Request
@@ -126,6 +127,27 @@ async def _principal(
     return Principal(kind, user, session=session, device=device, app_token=app_token)
 
 
+async def ensure_still_valid(db: AsyncSession, principal: Principal) -> None:
+    """Check again that the caller wasn't signed out, revoked or disabled during an upload."""
+    checks = [select(User.id).where(User.id == principal.user.id, User.disabled_at.is_(None))]
+    if principal.session is not None:
+        checks.append(select(AuthSession.id).where(AuthSession.id == principal.session.id))
+    if principal.device is not None:
+        checks.append(
+            select(Device.id).where(Device.id == principal.device.id, Device.revoked_at.is_(None))
+        )
+    if principal.app_token is not None:
+        checks.append(select(AppToken.id).where(AppToken.id == principal.app_token.id))
+    for check in checks:
+        if await db.scalar(check) is None:
+            raise APIError(
+                401,
+                "invalid_token",
+                "Invalid or expired token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+
 def require(*kinds: PrincipalKind, admin: bool = False) -> Callable[..., Awaitable[Principal]]:
     names = " or ".join(kinds)
 
@@ -146,4 +168,12 @@ AdminAuth = Annotated[Principal, Depends(require("session", admin=True))]
 
 
 def client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+    """The caller's address for rate limiting. One IPv6 host usually has a whole /64."""
+    host = request.client.host if request.client else "unknown"
+    try:
+        ip = ip_address(host)
+    except ValueError:
+        return host
+    if not isinstance(ip, IPv6Address):
+        return host
+    return str(ip.ipv4_mapped or IPv6Address(int(ip) >> 64 << 64))

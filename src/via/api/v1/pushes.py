@@ -107,6 +107,7 @@ async def download_history_file(
 ) -> StreamingResponse:
     _require_history(ctx)
     push = await pushes.get_history_push(db, principal.this_device, push_id)
+    await db.commit()  # don't hold the read transaction while streaming
     return file_response(ctx, push, range_header)
 
 

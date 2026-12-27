@@ -162,8 +162,9 @@ async def users(ctx: Context) -> tuple[User, User]:
 
 
 async def test_authorization_matrix(
-    ctx: Context, client: AsyncClient, users: tuple[User, User]
+    monkeypatch: pytest.MonkeyPatch, ctx: Context, client: AsyncClient, users: tuple[User, User]
 ) -> None:
+    monkeypatch.setattr("via.services.devices.MAX_DEVICES", 1000)  # every call registers one
     ctx.settings.signup = "open"  # so /auth/register's outcome depends on auth alone
     failures = []
     for (method, route), case in MATRIX.items():

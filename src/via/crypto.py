@@ -120,7 +120,9 @@ class DataKey:
         return master.seal(self._key, b"via/dek/" + self._id)
 
     def encrypt_meta(self, meta: dict[str, Any]) -> bytes:
-        data = json.dumps(meta, separators=(",", ":")).encode()
+        # surrogatepass: json.loads() accepts lone surrogates, so they can get here.
+        text = json.dumps(meta, separators=(",", ":"), ensure_ascii=False)
+        data = text.encode("utf-8", "surrogatepass")
         return self._aead.encrypt(_META_NONCE, data, b"via/meta/" + self._id)
 
     def decrypt_meta(self, blob: bytes) -> dict[str, Any]:

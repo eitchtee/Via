@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timedelta
+from itertools import batched
 
 from sqlalchemy import delete, select, update
 
@@ -30,13 +31,13 @@ async def run_once(ctx: Context, now: datetime | None = None) -> None:
                 select(Push.id).where(Push.purged_at.is_(None), Push.expires_at <= now)
             )
         )
-        if expired:
+        for ids in batched(expired, pushes.ID_BATCH):
             await db.execute(
                 update(Delivery)
-                .where(Delivery.push_id.in_(expired), Delivery.state.in_(OPEN_STATES))
+                .where(Delivery.push_id.in_(ids), Delivery.state.in_(OPEN_STATES))
                 .values(state=EXPIRED)
             )
-            await pushes.maybe_purge(ctx, db, expired, now)
+        await pushes.maybe_purge(ctx, db, expired, now)
 
         # 2. Drop history entries past their retention.
         for push in await db.scalars(select(Push).where(Push.history_until <= now)):

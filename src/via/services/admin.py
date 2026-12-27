@@ -7,11 +7,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from via import timeutil
 from via.context import Context
-from via.db.models import OPEN_STATES, AuthSession, Delivery, Device, Push, User
+from via.db.models import OPEN_STATES, AppToken, AuthSession, Delivery, Device, Push, User
 from via.errors import APIError, not_found
 from via.schemas import AdminUserOut, ServerStats
 from via.services.common import commit, delete_blob_after_commit
-from via.services.devices import expire_deliveries
+from via.services.devices import expire_deliveries, list_devices, revoke_device
+from via.services.pushes import STORED_SIZE
 
 
 async def list_users(db: AsyncSession) -> list[AdminUserOut]:
@@ -27,8 +28,7 @@ async def list_users(db: AsyncSession) -> list[AdminUserOut]:
         .subquery()
     )
     storage = (
-        select(Push.user_id, func.sum(Push.file_size).label("stored"))
-        .where(Push.file_stored.is_(True))
+        select(Push.user_id, func.sum(STORED_SIZE).label("stored"))
         .group_by(Push.user_id)
         .subquery()
     )
@@ -69,6 +69,14 @@ async def revoke_sessions(db: AsyncSession, user: User) -> None:
     await db.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
 
 
+async def revoke_devices(ctx: Context, db: AsyncSession, user: User) -> None:
+    """Revoke every device and app token of an account."""
+    await db.execute(delete(AppToken).where(AppToken.user_id == user.id))
+    await db.commit()
+    for device in await list_devices(db, user):
+        await revoke_device(ctx, db, device)
+
+
 async def delete_user(ctx: Context, db: AsyncSession, user: User) -> None:
     """Delete an account with its devices, tokens and pushes (including stored files)."""
     now = timeutil.utcnow()
@@ -99,7 +107,5 @@ async def stats(db: AsyncSession) -> ServerStats:
         pending_deliveries=await count(
             select(func.count()).select_from(Delivery).where(Delivery.state.in_(OPEN_STATES))
         ),
-        stored_bytes=await count(
-            select(func.coalesce(func.sum(Push.file_size), 0)).where(Push.file_stored.is_(True))
-        ),
+        stored_bytes=await count(select(func.sum(STORED_SIZE))),
     )

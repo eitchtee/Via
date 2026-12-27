@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import delete, select
 
-from via import timeutil
 from via.db.models import AuthSession, User
 from via.deps import DB, Ctx, SessionAuth, client_ip
 from via.errors import APIError
@@ -50,8 +49,7 @@ async def register(body: RegisterIn, request: Request, ctx: Ctx, db: DB) -> Sess
         invite = await accounts.find_valid_invite(db, body.invite)
     user = await accounts.create_user(db, body.username, body.password)
     if invite is not None:
-        invite.used_by = user.id
-        invite.used_at = timeutil.utcnow()
+        await accounts.use_invite(db, invite, user)
     token, session = await accounts.create_session(
         db, user, ctx.settings.session_ttl, request.headers.get("user-agent")
     )

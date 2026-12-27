@@ -94,8 +94,9 @@ accept seconds or `30m`, `7d`, `1h30m`.
 | `VIA_HISTORY_DAYS` | `0` (off) | Keep sent items for the sending device this many days |
 | `VIA_HISTORY_KEEP_FILES` | `false` | Also keep file contents in history (counts toward quota) |
 | `VIA_MAX_FILE_SIZE` | `100MiB` | |
-| `VIA_USER_QUOTA` | `1GiB` | Stored files per user |
+| `VIA_USER_QUOTA` | `1GiB` | Stored files and text per user |
 | `VIA_MAX_TEXT_LENGTH` | `262144` | Characters per note/title/url |
+| `VIA_UNIFIEDPUSH_ALLOW_PRIVATE` | `false` | Allow UnifiedPush endpoints on private networks, e.g. ntfy on your LAN |
 | `VIA_PUSH_RELAY_URL` | empty (off) | [Via FCM relay](https://github.com/eitchtee/ViaFCMRelay) for Android wake-ups |
 | `VIA_PUSH_RELAY_KEY` | | Optional relay instance key (`X-Via-Instance-Key`), for higher relay limits |
 | `VIA_LOGIN_RATE_PER_MINUTE` | `10` | Per IP, for login and register |
@@ -108,7 +109,7 @@ accept seconds or `30m`, `7d`, `1h30m`.
 
 ```sh
 via create-user bob [--admin]      # prompts for the password (or --password-stdin)
-via reset-password bob
+via reset-password bob [--revoke-devices]  # devices and app tokens keep working otherwise
 via create-invite --expires 1d     # prints a single-use code for POST /v1/auth/register
 via gen-key                        # prints a new master key
 via rotate-master-key              # re-encrypts stored data under a new key (server stopped)
